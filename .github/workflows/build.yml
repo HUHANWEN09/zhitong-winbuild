@@ -84,6 +84,18 @@ jobs:
           if ('${{ inputs.mode }}' -eq 'install') { $a += '-Installer' }
           pwsh -File src/winapp/build.ps1 @a
 
+      # 2026-11-29（0.1.58，主线程定）：付款窗白名单 / 参数检查 / 尺寸的 Rust 单元测试（pay.rs 里的 mod tests），失败即挂。
+      # 这个 crate 只有 bin 目标（main.rs，包名 zhitong-shell），没有 lib，所以用 --bins 而不是 --lib；过滤 pay:: 只跑付款窗的测试。
+      # 放在构建之后：generate_context! 编译要用构建步骤生成的 icons\icon.ico 和 ../ui。用 debug 配置单独编一份（rust-cache 会缓存）。
+      - name: 外壳单元测试（付款窗 pay::）
+        if: ${{ !inputs.skip_shell }}
+        working-directory: src/winapp/src-tauri
+        run: |
+          $t0 = Get-Date
+          cargo test --bins pay:: -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "付款窗单元测试没过（cargo test 退出码 $LASTEXITCODE）" }
+          Write-Host ("付款窗单元测试用时 {0:N0} 秒" -f ((Get-Date) - $t0).TotalSeconds)
+
       - name: 快测（服务启动、/ 返回 200、外壳拉起服务）
         if: ${{ inputs.mode != 'install' }}
         run: |
