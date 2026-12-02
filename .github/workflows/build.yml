@@ -13,6 +13,10 @@ on:
       src_sha256:
         description: 快照的 SHA256
         required: true
+      src_release_id:
+        description: 草稿 Release 的编号（2026-12-02 起 GitHub 列表接口列不出草稿，按编号直接取）
+        required: false
+        default: ''
       mode:
         description: quick = 构建 + 快测；full = 再加全测；preview = 全测 + 预览版验收（真实 Claude / Codex、外壳登录）+ 预览 zip；install = 构建 + NSIS 安装包 + 安装卸载验收（不跑快测全测）
         default: quick
@@ -45,8 +49,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 草稿 Release 按标签查不到，改为列出 Release 按名字找附件，再用接口下载（令牌只走请求头，不打印）
-          $rels = gh api "repos/${{ github.repository }}/releases?per_page=50" | ConvertFrom-Json
-          $rel = $rels | Where-Object { $_.name -eq '${{ inputs.src_tag }}' } | Select-Object -First 1
+          # 2026-12-02：GitHub 列表接口不再列出草稿 Release，优先按编号直接取；没给编号才退回列表找
+          $rel = $null
+          if ('${{ inputs.src_release_id }}' -match '^\d+$') { $rel = gh api "repos/${{ github.repository }}/releases/${{ inputs.src_release_id }}" | ConvertFrom-Json }
+          if (-not $rel) {
+            $rels = gh api "repos/${{ github.repository }}/releases?per_page=50" | ConvertFrom-Json
+            $rel = $rels | Where-Object { $_.name -eq '${{ inputs.src_tag }}' } | Select-Object -First 1
+          }
           if (-not $rel) { throw '找不到草稿 Release ${{ inputs.src_tag }}' }
           $asset = $rel.assets | Where-Object { $_.name -eq '${{ inputs.src_asset }}' } | Select-Object -First 1
           if (-not $asset) { throw '草稿 Release 里没有 ${{ inputs.src_asset }}' }
