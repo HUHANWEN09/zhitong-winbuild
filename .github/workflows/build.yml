@@ -18,7 +18,7 @@ on:
         required: false
         default: ''
       mode:
-        description: quick = 构建 + 快测；full = 再加全测；preview = 全测 + 预览版验收（真实 Claude / Codex、外壳登录）+ 预览 zip；install = 构建 + NSIS 安装包 + 安装卸载验收（不跑快测全测）
+        description: quick = 构建 + 快测；full = 再加全测；preview = 全测 + 预览版验收（真实 Claude / Codex、外壳登录）+ 预览 zip；install = 构建 + NSIS 安装包 + 免安装版 exe + 安装卸载与免安装版验收（不跑快测全测）
         default: quick
         type: choice
         options: [quick, full, preview, install]
@@ -87,10 +87,11 @@ jobs:
           key: winvendor-node24.18.0-py3.13.17-20261021
 
       - name: 构建
+        id: build
         run: |
           $a = @('-SourceDir', 'src', '-OutDir', 'out')
           if ('${{ inputs.skip_shell }}' -eq 'true') { $a += '-SkipShell' }
-          if ('${{ inputs.mode }}' -eq 'install') { $a += '-Installer' }
+          if ('${{ inputs.mode }}' -eq 'install') { $a += '-Installer', '-Portable' }
           pwsh -File src/winapp/build.ps1 @a
 
       # 2026-11-29（0.1.58，主线程定）：付款窗白名单 / 参数检查 / 尺寸的 Rust 单元测试（pay.rs 里的 mod tests），失败即挂。
@@ -126,6 +127,11 @@ jobs:
         if: ${{ inputs.mode == 'install' }}
         run: pwsh -File src/winapp/ci/install.ps1 -WorkDir inst -OutDir out -SourceDir src
 
+      # 2026-12-03 免安装版（单个 exe）：安装包验收没过也照样跑（构建成功就跑），省得为一条验收整轮重来
+      - name: 免安装版验收（第一次解压并打开、再双击、新版覆盖、普通用户、Defender 扫描）
+        if: ${{ always() && inputs.mode == 'install' && steps.build.outcome == 'success' }}
+        run: pwsh -File src/winapp/ci/portable.ps1 -WorkDir port -OutDir out -SourceDir src
+
       - name: 收集日志
         if: always()
         run: |
@@ -133,6 +139,7 @@ jobs:
           foreach ($f in 'out/build_info.json', 'out/timings.json', 'smoke/smoke_result.json', 'smoke/shell_window.png', 'smoke/full_result.json', 'smoke/termd_bench.json') { if (Test-Path $f) { Copy-Item $f report/ } }
           Get-ChildItem smoke -Filter 'full_*.txt' -ErrorAction SilentlyContinue | Copy-Item -Destination report/
           if (Test-Path inst/report) { Copy-Item -Recurse inst/report report/install }
+          if (Test-Path port/report) { Copy-Item -Recurse port/report report/portable }
           if (Test-Path smoke/preview) { New-Item -ItemType Directory -Force -Path report/preview | Out-Null; Get-ChildItem smoke/preview -File | Copy-Item -Destination report/preview/ }
           foreach ($d in 'smoke/data/logs', 'smoke/shelldata/logs', 'smoke/preview/data/logs') { if (Test-Path $d) { Copy-Item -Recurse $d ("report/" + ($d -replace '[/\\]', '_')) } }
 
@@ -175,6 +182,14 @@ jobs:
         with:
           name: zhitong-win-setup
           path: out/ZHITONG-*-win-x64-setup.exe
+          retention-days: 1
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && inputs.mode == 'install' }}
+        with:
+          name: zhitong-win-portable
+          path: out/ZHITONG-*-win-x64-portable.exe
           retention-days: 1
           compression-level: 0
 
