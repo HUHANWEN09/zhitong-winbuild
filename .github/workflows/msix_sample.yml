@@ -1,0 +1,115 @@
+name: msix-sample
+
+# 2026-12-04 微软商店可行性：把构建出的 zip 装进 MSIX（未签名、不上传商店），在这台 Windows 上装、用、更新、卸载实测（winapp/ci/msix.ps1）。
+# 只手动触发；输入和 build.yml 一样（tools/winbuild/run_ci.sh 设 ZT_WORKFLOW=msix_sample.yml 触发），mode 不用。
+on:
+  workflow_dispatch:
+    inputs:
+      src_tag:
+        required: true
+      src_asset:
+        required: true
+      src_sha256:
+        required: true
+      src_release_id:
+        required: false
+        default: ''
+      mode:
+        default: msix
+        type: string
+      skip_shell:
+        default: false
+        type: boolean
+
+permissions:
+  contents: write   # 读草稿 Release 的附件需要写权限
+
+concurrency:
+  group: msix-sample
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025   # -AllowUnsigned 装未签名 MSIX 要 26100 起
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 取源码快照并核对哈希
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 草稿 Release 按标签查不到，改为列出 Release 按名字找附件，再用接口下载（令牌只走请求头，不打印）
+          # 2026-12-02：GitHub 列表接口不再列出草稿 Release，优先按编号直接取；没给编号才退回列表找
+          $rel = $null
+          if ('${{ inputs.src_release_id }}' -match '^\d+$') { $rel = gh api "repos/${{ github.repository }}/releases/${{ inputs.src_release_id }}" | ConvertFrom-Json }
+          if (-not $rel) {
+            $rels = gh api "repos/${{ github.repository }}/releases?per_page=50" | ConvertFrom-Json
+            $rel = $rels | Where-Object { $_.name -eq '${{ inputs.src_tag }}' } | Select-Object -First 1
+          }
+          if (-not $rel) { throw '找不到草稿 Release ${{ inputs.src_tag }}' }
+          $asset = $rel.assets | Where-Object { $_.name -eq '${{ inputs.src_asset }}' } | Select-Object -First 1
+          if (-not $asset) { throw '草稿 Release 里没有 ${{ inputs.src_asset }}' }
+          New-Item -ItemType Directory -Force -Path _src_dl | Out-Null
+          $f = Join-Path _src_dl '${{ inputs.src_asset }}'
+          curl.exe -sSfL -H "Authorization: Bearer $env:GH_TOKEN" -H 'Accept: application/octet-stream' -o $f $asset.url
+          if ($LASTEXITCODE -ne 0) { throw '下载快照失败' }
+          $got = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+          if ($got -ne "${{ inputs.src_sha256 }}") { throw "快照哈希不一致：$got" }
+          New-Item -ItemType Directory -Force -Path src | Out-Null
+          tar -xzf $f -C src
+          if ($LASTEXITCODE -ne 0) { throw '解压快照失败' }
+          Get-ChildItem src | Select-Object Name
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.18.0
+
+      - name: 缓存 Rust 编译结果
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/winapp/src-tauri -> target
+
+      - name: 缓存下载的 Node / Python 包
+        uses: actions/cache@v4
+        with:
+          path: out/_cache
+          key: winvendor-node24.18.0-py3.13.17-20261021
+
+      - name: 构建（只出 zip）
+        id: build
+        run: pwsh -File src/winapp/build.ps1 -SourceDir src -OutDir out
+
+      - name: MSIX 样包实测（打包、未签名安装、数据目录 / 终端 / 协议 / 自启 / 更新 / 卸载、WACK）
+        run: |
+          $zip = Get-ChildItem out -Filter 'ZHITONG-*-win-x64.zip' | Where-Object { $_.Name -notlike '*preview*' } | Select-Object -First 1
+          if (-not $zip) { throw '没有构建出 zip' }
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue   # 从 pwsh 7 启动 Windows PowerShell 5.1 要去掉，否则 Appx 模块加载错
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/winapp/ci/msix.ps1 -Zip $zip.FullName -WorkDir msix -SourceDir src
+          exit $LASTEXITCODE
+
+      - name: 收集报告
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force -Path report | Out-Null
+          if (Test-Path msix/report) { Copy-Item -Recurse msix/report/* report/ }
+          foreach ($f in 'out/build_info.json', 'out/timings.json') { if (Test-Path $f) { Copy-Item $f report/ } }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report
+          path: report
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zhitong-msix-sample
+          path: msix/*-unsigned.msix
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0
