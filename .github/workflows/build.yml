@@ -18,12 +18,16 @@ on:
         required: false
         default: ''
       mode:
-        description: quick = 构建 + 快测；full = 再加全测；preview = 全测 + 预览版验收（真实 Claude / Codex、外壳登录）+ 预览 zip；install = 构建 + NSIS 安装包 + 免安装版 exe + 安装卸载与免安装版验收（不跑快测全测）
+        description: quick = 构建 + 快测；full = 再加全测；preview = 全测 + 预览版验收（真实 Claude / Codex、外壳登录）+ 预览 zip；install = 构建 + NSIS 安装包 + 免安装版 exe + 微软商店包 MSIX（未签名）+ 安装卸载与免安装版验收（不跑快测全测）
         default: quick
         type: choice
         options: [quick, full, preview, install]
       skip_shell:
         description: 跳过 Tauri 外壳编译（只验证服务能起来）
+        default: false
+        type: boolean
+      msix_force_fail:
+        description: 只给自测：让 MSIX 这一步故意失败，验证不挡其他产物（2026-12-05 A2）
         default: false
         type: boolean
 
@@ -86,12 +90,14 @@ jobs:
           path: out/_cache
           key: winvendor-node24.18.0-py3.13.17-20261021
 
+      # 2026-12-05 A2（主线程批）：install 模式另出微软商店包（未签名）；MSIX 这一步失败不挡构建，结果写在 build_info.json 的 msix* 字段
       - name: 构建
         id: build
         run: |
           $a = @('-SourceDir', 'src', '-OutDir', 'out')
           if ('${{ inputs.skip_shell }}' -eq 'true') { $a += '-SkipShell' }
-          if ('${{ inputs.mode }}' -eq 'install') { $a += '-Installer', '-Portable' }
+          if ('${{ inputs.mode }}' -eq 'install') { $a += '-Installer', '-Portable'; if ('${{ inputs.skip_shell }}' -ne 'true') { $a += '-Msix' } }
+          if ('${{ inputs.msix_force_fail }}' -eq 'true') { $env:ZHITONG_MSIX_FORCE_FAIL = '1' }
           pwsh -File src/winapp/build.ps1 @a
 
       # 2026-11-29（0.1.58，主线程定）：付款窗白名单 / 参数检查 / 尺寸的 Rust 单元测试（pay.rs 里的 mod tests），失败即挂。
@@ -190,6 +196,16 @@ jobs:
         with:
           name: zhitong-win-portable
           path: out/ZHITONG-*-win-x64-portable.exe
+          retention-days: 1
+          compression-level: 0
+
+      # 微软商店包（未签名，交合作伙伴中心由商店签名）：单独一个附件，只有这一个文件；不进 R2、不进 GitHub 正式 Release。MSIX 没打出来时没有这个附件
+      - uses: actions/upload-artifact@v4
+        if: ${{ success() && inputs.mode == 'install' }}
+        with:
+          name: zhitong-win-msix
+          path: out/ZHITONG-*-win-x64-store-unsigned.msix
+          if-no-files-found: ignore
           retention-days: 1
           compression-level: 0
 
