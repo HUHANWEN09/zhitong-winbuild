@@ -83,12 +83,20 @@ jobs:
         id: build
         run: pwsh -File src/winapp/build.ps1 -SourceDir src -OutDir out
 
+      # 第二轮：调 Windows.Services.Store.StoreContext 的小程序（应用内更新要用的接口），失败不挡后面
+      - name: 编译商店接口探针（windows crate 调 StoreContext）
+        continue-on-error: true
+        run: cargo build --release --manifest-path src/winapp/ci/store_probe/Cargo.toml --target-dir out/store_probe_target
+
       - name: MSIX 样包实测（打包、未签名安装、数据目录 / 终端 / 协议 / 自启 / 更新 / 卸载、WACK）
         run: |
           $zip = Get-ChildItem out -Filter 'ZHITONG-*-win-x64.zip' | Where-Object { $_.Name -notlike '*preview*' } | Select-Object -First 1
           if (-not $zip) { throw '没有构建出 zip' }
           Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue   # 从 pwsh 7 启动 Windows PowerShell 5.1 要去掉，否则 Appx 模块加载错
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/winapp/ci/msix.ps1 -Zip $zip.FullName -WorkDir msix -SourceDir src
+          $sp = (Resolve-Path out/store_probe_target/release/zt-store-probe.exe -ErrorAction SilentlyContinue).Path
+          $extra = @(); if ($sp) { $extra += @('-StoreProbe', $sp) }
+          if ('${{ inputs.mode }}' -ne 'msix-wack') { $extra += '-SkipWack' }   # WACK 第一轮已全过（只有可选项「Blocked executables」不过），默认不再跑
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File src/winapp/ci/msix.ps1 -Zip $zip.FullName -WorkDir msix -SourceDir src @extra
           exit $LASTEXITCODE
 
       - name: 收集报告
