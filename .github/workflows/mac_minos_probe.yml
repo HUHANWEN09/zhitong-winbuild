@@ -25,18 +25,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
+          set +e
           sw_vers; uname -m
           curl -sL -o z.dmg https://zhitong-api.xingyuzhitong.com/v1/download/mac
           ls -la z.dmg
           hdiutil attach z.dmg -nobrowse -mountpoint /tmp/zt >/dev/null
           A=/tmp/zt/ZHITONG.app/Contents/Resources
-          run() { name=$1; shift; out=$( ( "$@" ) 2>&1 ); rc=$?; echo "== $name rc=$rc"; echo "$out" | head -8; }
+          run() { name=$1; shift; out=$( ( "$@" ) 2>&1 ); rc=$?; echo "== $name rc=$rc"; echo "$out" | head -14; }
           run tmux $A/tools/bin/tmux -V
           run ttyd $A/tools/bin/ttyd --version
           run tmux-session sh -c "$A/tools/bin/tmux -L probe new-session -d 'sleep 5' && $A/tools/bin/tmux -L probe ls; $A/tools/bin/tmux -L probe kill-server"
           run node $A/node/bin/node -e "console.log(process.version)"
           run sherpa $A/node/bin/node -e "require('$A/app/node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node');console.log('loaded')"
-          edge() { "$1" > edge.out 2>&1 & p=$!; sleep 6; if kill -0 $p 2>/dev/null; then echo "== $2 alive after 6s"; kill $p; else wait $p; echo "== $2 exited rc=$?"; fi; head -12 edge.out; }
+          edge() { "$1" > edge.out 2>&1 & p=$!; sleep 6; if kill -0 $p 2>/dev/null; then echo "== $2 alive after 6s"; kill $p; else wait $p; echo "== $2 exited rc=$?"; fi; head -16 edge.out; }
           edge $A/app/workbrowser/shell/mac/EdgeTab edge-old
           if [ -n "$TAG" ]; then
             gh release download "$TAG" -R "${{ github.repository }}" -p EdgeTab.t13 -D new && chmod +x new/EdgeTab.t13 && edge new/EdgeTab.t13 edge-new
