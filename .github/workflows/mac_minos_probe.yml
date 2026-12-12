@@ -1,0 +1,44 @@
+name: mac-minos-probe
+
+# 只手动触发：在较旧的 macOS 上试跑公开安装包里的原生程序，看能不能启动。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: false
+        default: ''
+
+permissions:
+  contents: write   # 读草稿 Release 的附件需要写权限
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - name: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          sw_vers; uname -m
+          curl -sL -o z.dmg https://zhitong-api.xingyuzhitong.com/v1/download/mac
+          ls -la z.dmg
+          hdiutil attach z.dmg -nobrowse -mountpoint /tmp/zt >/dev/null
+          A=/tmp/zt/ZHITONG.app/Contents/Resources
+          run() { name=$1; shift; out=$( ( "$@" ) 2>&1 ); rc=$?; echo "== $name rc=$rc"; echo "$out" | head -8; }
+          run tmux $A/tools/bin/tmux -V
+          run ttyd $A/tools/bin/ttyd --version
+          run tmux-session sh -c "$A/tools/bin/tmux -L probe new-session -d 'sleep 5' && $A/tools/bin/tmux -L probe ls; $A/tools/bin/tmux -L probe kill-server"
+          run node $A/node/bin/node -e "console.log(process.version)"
+          run sherpa $A/node/bin/node -e "require('$A/app/node_modules/sherpa-onnx-darwin-arm64/sherpa-onnx.node');console.log('loaded')"
+          edge() { "$1" > edge.out 2>&1 & p=$!; sleep 6; if kill -0 $p 2>/dev/null; then echo "== $2 alive after 6s"; kill $p; else wait $p; echo "== $2 exited rc=$?"; fi; head -12 edge.out; }
+          edge $A/app/workbrowser/shell/mac/EdgeTab edge-old
+          if [ -n "$TAG" ]; then
+            gh release download "$TAG" -R "${{ github.repository }}" -p EdgeTab.t13 -D new && chmod +x new/EdgeTab.t13 && edge new/EdgeTab.t13 edge-new
+          fi
+          echo PROBE_DONE
