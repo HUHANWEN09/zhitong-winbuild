@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-26]
+        os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -40,6 +40,15 @@ jobs:
           edge() { "$1" > edge.out 2>&1 & p=$!; sleep 6; if kill -0 $p 2>/dev/null; then echo "== $2 alive after 6s"; kill $p; else wait $p; echo "== $2 exited rc=$?"; fi; head -16 edge.out; }
           edge $A/app/workbrowser/shell/mac/EdgeTab edge-old
           if [ -n "$TAG" ]; then
-            gh release download "$TAG" -R "${{ github.repository }}" -p EdgeTab.t13 -D new && chmod +x new/EdgeTab.t13 && edge new/EdgeTab.t13 edge-new
+            gh release download "$TAG" -R "${{ github.repository }}" -p EdgeTab.t13 -p newtools.tgz -D new && chmod +x new/EdgeTab.t13 && edge new/EdgeTab.t13 edge-new
+            mkdir -p new/tools && tar xzf new/newtools.tgz -C new/tools
+            N=$PWD/new/tools
+            run new-tmux $N/bin/tmux -V
+            run new-tmux-session sh -c "TERMINFO_DIRS=$N/share/terminfo: $N/bin/tmux -L probe2 -f /dev/null new-session -d -x 120 -y 40 'sleep 30' && $N/bin/tmux -L probe2 send-keys -t 0 'echo hi' Enter && $N/bin/tmux -L probe2 capture-pane -p -t 0 | head -3; $N/bin/tmux -L probe2 ls; $N/bin/tmux -L probe2 kill-server"
+            run new-ttyd-version $N/bin/ttyd --version
+            LD_LIBRARY_PATH=$N/lib DYLD_LIBRARY_PATH=$N/lib $N/bin/ttyd -p 47991 -i 127.0.0.1 -W -b /terminal -O /bin/echo hi > ttyd.out 2>&1 &
+            tp=$!; sleep 3
+            echo "== new-ttyd http=$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:47991/terminal/) alive=$(kill -0 $tp 2>/dev/null && echo yes || echo no)"
+            kill $tp 2>/dev/null; head -6 ttyd.out
           fi
           echo PROBE_DONE
